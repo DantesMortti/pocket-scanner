@@ -1,0 +1,22 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keystores & APKs (never commit secrets to public repo)
+keystore/
+*.p12
+*.jks
+*.keystore
+*.apk
+*.aab
+dist/

@@ -1,0 +1,105 @@
+name: Android Build & Release APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Test & Build Signed APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Decode Signing Keystore from Secrets
+        id: sign
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            KS_PATH="${RUNNER_TEMP}/release_keystore.p12"
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release keystore secret configured; falling back to debug signing."
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Signed Release & Debug APKs
+        env:
+          SIGNING_STORE_FILE: ${{ steps.sign.outputs.keystore_path }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: gradle assembleRelease assembleDebug --stacktrace
+
+      - name: Clean Temporary Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release_keystore.p12"
+
+      - name: Prepare Versioned APK Output
+        id: pkg
+        run: |
+          mkdir -p dist
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            VER="v1.1.0"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "dist/PocketScan-${VER}-release.apk"
+          ls -lh dist/
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketScan-Release-APK
+          path: dist/PocketScan-*-release.apk
+          retention-days: 90
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "轻扫 PocketScan ${{ github.ref_name }}"
+          body: |
+            ### 轻扫 PocketScan (${{ github.ref_name }})
+            纯本地离线、零广告、零联网权限的个人智能文档与身份证扫描 App。
+
+            **v1.1.0 核心升级亮点**：
+            - **OpenCV 4.10 原生多通道柔和切边**：形态学闭运算消除纸面文字干扰 + 圆角证件四边直线交点拟合 + `0.42%` 柔和护边留白，告别切边生硬或裁切边缘字迹。
+            - **相机实时丝滑动态寻边 + 自动防抖抓拍**：实时阻尼平滑追踪文档四边形，支持稳定自动快门与画面模糊智能提醒。
+            - **无光晕「柔和增强」与「证件原色」引擎**：基于形态学膨胀光场消除手机阴影（彻底解决粗字与人像白边光晕），新增 6 套标准滤镜实时缩略图与 **0%~100% 柔和强度无级滑块**。
+            - **真实透视长宽比还原 & 标准化清晰度分档导出**：自动修正斜拍压缩变形，支持多页一键统一滤镜，导出可选 300/200/150 DPI 清晰度标准。
+
+            **安装与升级说明**：
+            直接下载下方 **`PocketScan-${{ steps.pkg.outputs.version }}-release.apk`** 发送到安卓手机安装即可使用。
+          files: |
+            dist/PocketScan-*-release.apk
