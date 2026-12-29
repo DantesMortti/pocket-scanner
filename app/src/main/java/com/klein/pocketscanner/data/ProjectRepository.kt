@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import com.klein.pocketscanner.cv.IdCardCompositor
 import com.klein.pocketscanner.cv.ScanFilterEngine
 import com.klein.pocketscanner.model.AspectRatioPreset
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.IdCardLayoutMode
 import com.klein.pocketscanner.model.IdCardSide
 import com.klein.pocketscanner.model.NormalizedPoint
@@ -27,7 +28,7 @@ import java.util.UUID
 
 /**
  * Pure local offline repository storing scan projects under app-private filesDir/projects/<id>/.
- * Fully backward-compatible with v1.0.0 project.json metadata.
+ * Fully backward-compatible with v1.0.0 / v1.1.0 project.json metadata.
  */
 class ProjectRepository(private val context: Context) {
 
@@ -58,25 +59,29 @@ class ProjectRepository(private val context: Context) {
         runCatching { parseProjectJson(JSONObject(metaFile.readText(Charsets.UTF_8))) }.getOrNull()
     }
 
-    suspend fun createNewProject(type: ProjectType, customTitle: String? = null): ScanProject =
-        withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            val stamp = SimpleDateFormat("MMdd_HHmm", Locale.CHINA).format(Date(now))
-            val defaultTitle = when (type) {
-                ProjectType.DOCUMENT -> "扫描文档_$stamp"
-                ProjectType.ID_CARD -> "身份证扫描_$stamp"
-            }
-            val project = ScanProject(
-                id = UUID.randomUUID().toString(),
-                title = customTitle?.takeIf { it.isNotBlank() } ?: defaultTitle,
-                type = type,
-                createdAt = now,
-                updatedAt = now,
-                pages = emptyList()
-            )
-            saveProjectMetadata(project)
-            project
+    suspend fun createNewProject(
+        type: ProjectType,
+        certTemplate: CertTemplateType = CertTemplateType.ID_CARD,
+        customTitle: String? = null
+    ): ScanProject = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val stamp = SimpleDateFormat("MMdd_HHmm", Locale.CHINA).format(Date(now))
+        val defaultTitle = when (type) {
+            ProjectType.DOCUMENT -> "扫描文档_$stamp"
+            ProjectType.ID_CARD -> "${certTemplate.defaultTitlePrefix}_$stamp"
         }
+        val project = ScanProject(
+            id = UUID.randomUUID().toString(),
+            title = customTitle?.takeIf { it.isNotBlank() } ?: defaultTitle,
+            type = type,
+            createdAt = now,
+            updatedAt = now,
+            pages = emptyList(),
+            certTemplate = certTemplate
+        )
+        saveProjectMetadata(project)
+        project
+    }
 
     suspend fun saveProjectMetadata(project: ScanProject): ScanProject = withContext(Dispatchers.IO) {
         val updated = project.copy(updatedAt = System.currentTimeMillis())
@@ -118,7 +123,7 @@ class ProjectRepository(private val context: Context) {
         }
 
         val forcedRatio = if (project.type == ProjectType.ID_CARD) {
-            IdCardCompositor.ID_CARD_ASPECT_RATIO
+            project.certTemplate.aspectRatio
         } else {
             null
         }
@@ -132,7 +137,7 @@ class ProjectRepository(private val context: Context) {
             aspectPreset = aspectPreset,
             contrastBoost = contrastBoost,
             brightnessOffset = brightnessOffset,
-            maxOutputDimension = if (project.type == ProjectType.ID_CARD) 1800 else 2480,
+            maxOutputDimension = if (project.type == ProjectType.ID_CARD) 1900 else 2480,
             forcedAspectRatio = forcedRatio
         )
         BitmapIoUtils.saveJpeg(processedBitmap, procFile, quality = 93)
@@ -176,8 +181,20 @@ class ProjectRepository(private val context: Context) {
     }
 
     /**
-     * Batch-applies a standardized filter & strength across all pages of a multi-page document.
+     * Overwrites the processed page bitmap with the user's inpaint-retouched bitmap.
      */
+    suspend fun saveRetouchedPageBitmap(
+        projectId: String,
+        pageId: String,
+        retouchedBitmap: Bitmap
+    ): ScanProject? = withContext(Dispatchers.IO) {
+        val project = loadProject(projectId) ?: return@withContext null
+        val page = project.pages.find { it.id == pageId } ?: return@withContext null
+        val procFile = getPageProcessedFile(projectId, page)
+        BitmapIoUtils.saveJpeg(retouchedBitmap, procFile, quality = 94)
+        saveProjectMetadata(project)
+    }
+
     suspend fun applyFilterToAllPages(
         projectId: String,
         filter: ScanFilterType,
@@ -185,7 +202,7 @@ class ProjectRepository(private val context: Context) {
     ): ScanProject? = withContext(Dispatchers.IO) {
         val project = loadProject(projectId) ?: return@withContext null
         val dir = getProjectDir(projectId)
-        val forcedRatio = if (project.type == ProjectType.ID_CARD) IdCardCompositor.ID_CARD_ASPECT_RATIO else null
+        val forcedRatio = if (project.type == ProjectType.ID_CARD) project.certTemplate.aspectRatio else null
 
         val updatedPages = project.pages.map { page ->
             val rawFile = File(dir, page.rawImageFileName)
@@ -201,7 +218,7 @@ class ProjectRepository(private val context: Context) {
                     aspectPreset = page.aspectPreset,
                     contrastBoost = page.contrastBoost,
                     brightnessOffset = page.brightnessOffset,
-                    maxOutputDimension = if (project.type == ProjectType.ID_CARD) 1800 else 2480,
+                    maxOutputDimension = if (project.type == ProjectType.ID_CARD) 1900 else 2480,
                     forcedAspectRatio = forcedRatio
                 )
                 BitmapIoUtils.saveJpeg(processed, procFile, quality = 93)
@@ -247,14 +264,15 @@ class ProjectRepository(private val context: Context) {
     ): Bitmap = withContext(Dispatchers.IO) {
         val frontPage = project.pages.find { it.role == IdCardSide.FRONT.roleKey }
         val backPage = project.pages.find { it.role == IdCardSide.BACK.roleKey }
-        val frontBmp = frontPage?.let { BitmapIoUtils.decodeFile(getPageProcessedFile(project.id, it), 1800) }
-        val backBmp = backPage?.let { BitmapIoUtils.decodeFile(getPageProcessedFile(project.id, it), 1800) }
+        val frontBmp = frontPage?.let { BitmapIoUtils.decodeFile(getPageProcessedFile(project.id, it), 1900) }
+        val backBmp = backPage?.let { BitmapIoUtils.decodeFile(getPageProcessedFile(project.id, it), 1900) }
         try {
             IdCardCompositor.composeIdCardSheet(
                 frontBitmap = frontBmp,
                 backBitmap = backBmp,
                 layoutMode = project.idLayoutMode,
                 watermark = project.watermarkConfig,
+                template = project.certTemplate,
                 previewScale = previewScale
             )
         } finally {
@@ -307,6 +325,7 @@ class ProjectRepository(private val context: Context) {
             put("id", project.id)
             put("title", project.title)
             put("type", project.type.name)
+            put("certTemplate", project.certTemplate.name)
             put("createdAt", project.createdAt)
             put("updatedAt", project.updatedAt)
             put("idLayoutMode", project.idLayoutMode.name)
@@ -319,6 +338,10 @@ class ProjectRepository(private val context: Context) {
         val type = runCatching {
             ProjectType.valueOf(obj.optString("type", ProjectType.DOCUMENT.name))
         }.getOrDefault(ProjectType.DOCUMENT)
+
+        val certTemplate = CertTemplateType.fromStoredName(
+            obj.optString("certTemplate", CertTemplateType.ID_CARD.name)
+        )
 
         val pagesArr = obj.optJSONArray("pages") ?: JSONArray()
         val pages = mutableListOf<ScannedPage>()
@@ -385,6 +408,7 @@ class ProjectRepository(private val context: Context) {
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
             pages = pages,
+            certTemplate = certTemplate,
             idLayoutMode = layoutMode,
             watermarkConfig = wm
         )

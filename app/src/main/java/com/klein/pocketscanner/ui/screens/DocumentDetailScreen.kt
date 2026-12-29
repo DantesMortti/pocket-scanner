@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Healing
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.AlertDialog
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.klein.pocketscanner.data.ProjectRepository
+import com.klein.pocketscanner.model.A4CollageLayout
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.ScanFilterType
@@ -91,12 +93,13 @@ fun DocumentDetailScreen(
     onAddByCamera: () -> Unit,
     onAddFromGallery: (List<Uri>) -> Unit,
     onEditPage: (ScannedPage) -> Unit,
+    onRetouchPage: (ScannedPage) -> Unit,
     onBatchApplyFilter: (ScanFilterType, Float) -> Unit,
     onMovePage: (String, Int) -> Unit,
     onDeletePage: (String) -> Unit,
     onRenameProject: (String) -> Unit,
-    onSaveExport: (ExportFormat, ExportQuality) -> Unit,
-    onShareExport: (ExportFormat, ExportQuality) -> Unit
+    onSaveExport: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit,
+    onShareExport: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit
 ) {
     var showExportSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -246,6 +249,7 @@ fun DocumentDetailScreen(
                         repository = repository,
                         onPreview = { previewingPage = page },
                         onEdit = { onEditPage(page) },
+                        onRetouch = { onRetouchPage(page) },
                         onMovePrev = { onMovePage(page.id, -1) },
                         onMoveNext = { onMovePage(page.id, 1) },
                         onDelete = { onDeletePage(page.id) }
@@ -359,6 +363,10 @@ fun DocumentDetailScreen(
             onEdit = {
                 previewingPage = null
                 onEditPage(page)
+            },
+            onRetouch = {
+                previewingPage = null
+                onRetouchPage(page)
             }
         )
     }
@@ -373,6 +381,7 @@ private fun DocumentPageCard(
     repository: ProjectRepository,
     onPreview: () -> Unit,
     onEdit: () -> Unit,
+    onRetouch: () -> Unit,
     onMovePrev: () -> Unit,
     onMoveNext: () -> Unit,
     onDelete: () -> Unit
@@ -448,35 +457,43 @@ private fun DocumentPageCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Outlined.Crop, contentDescription = "重裁滤镜", modifier = Modifier.size(18.dp))
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Crop, contentDescription = "重裁滤镜", modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onRetouch, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Outlined.Healing,
+                        contentDescription = "智能修补",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
                 if (totalCount > 1) {
                     IconButton(
                         onClick = onMovePrev,
                         enabled = pageNumber > 1,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "前移", modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "前移", modifier = Modifier.size(17.dp))
                     }
                     IconButton(
                         onClick = onMoveNext,
                         enabled = pageNumber < totalCount,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "后移", modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "后移", modifier = Modifier.size(17.dp))
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Outlined.Delete,
                         contentDescription = "删除此页",
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -490,7 +507,8 @@ private fun FullPagePreviewDialog(
     page: ScannedPage,
     repository: ProjectRepository,
     onDismiss: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onRetouch: () -> Unit
 ) {
     var fullBitmap by remember(page) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(page) {
@@ -528,11 +546,14 @@ private fun FullPagePreviewDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(onClick = onEdit) {
-                        Text("重新切边 / 柔和增强", color = Color(0xFF2DD4BF))
+                        Text("切边/滤镜", color = Color(0xFF2DD4BF))
+                    }
+                    TextButton(onClick = onRetouch) {
+                        Text("智能修补", color = Color(0xFFFDA4AF))
                     }
                     TextButton(onClick = onDismiss) {
                         Text("关闭", color = Color.White)

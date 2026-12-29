@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -32,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.klein.pocketscanner.model.A4CollageLayout
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.ProjectType
@@ -52,8 +56,8 @@ import com.klein.pocketscanner.model.ScanProject
 fun ExportBottomSheet(
     project: ScanProject,
     onDismiss: () -> Unit,
-    onSaveToDevice: (ExportFormat, ExportQuality) -> Unit,
-    onShare: (ExportFormat, ExportQuality) -> Unit
+    onSaveToDevice: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit,
+    onShare: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit
 ) {
     val formats = remember(project.type, project.pages.size) {
         if (project.type == ProjectType.ID_CARD) {
@@ -63,18 +67,27 @@ fun ExportBottomSheet(
                 ExportFormat.PNG
             )
         } else {
-            listOf(
-                ExportFormat.PDF_A4,
-                ExportFormat.PDF_FIT,
-                ExportFormat.JPG,
-                ExportFormat.PNG,
-                ExportFormat.LONG_IMAGE
-            )
+            buildList {
+                add(ExportFormat.PDF_A4)
+                if (project.pages.size >= 2) {
+                    add(ExportFormat.PDF_A4_COLLAGE)
+                    add(ExportFormat.A4_COLLAGE_JPG)
+                }
+                add(ExportFormat.PDF_FIT)
+                add(ExportFormat.JPG)
+                add(ExportFormat.PNG)
+                add(ExportFormat.LONG_IMAGE)
+            }
         }
     }
 
     var selectedFormat by remember { mutableStateOf(formats.first()) }
     var selectedQuality by remember { mutableStateOf(ExportQuality.HIGH_PRINT) }
+    var selectedCollageLayout by remember { mutableStateOf(A4CollageLayout.AUTO) }
+    var drawCutLines by remember { mutableStateOf(true) }
+
+    val isCollageSelected = selectedFormat == ExportFormat.PDF_A4_COLLAGE ||
+        selectedFormat == ExportFormat.A4_COLLAGE_JPG
 
     ModalBottomSheet(
         onDismissRequest = onDismiss
@@ -83,6 +96,7 @@ fun ExportBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             Text(
@@ -93,9 +107,9 @@ fun ExportBottomSheet(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (project.type == ProjectType.ID_CARD) {
-                    "全程本地离线生成 · 零云端上传"
+                    "${project.certTemplate.label} · ${project.certTemplate.sizeDesc} · 全程本地生成"
                 } else {
-                    "共 ${project.pages.size} 页 · 纯本地生成标准化文档"
+                    "共 ${project.pages.size} 页 · 支持标准 PDF 及多张发票/卡片 A4 拼页"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -103,7 +117,6 @@ fun ExportBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Standardized Resolution / File-Size Quality Selector
             Text(
                 text = "清晰度与体积标准",
                 style = MaterialTheme.typography.labelLarge,
@@ -130,12 +143,13 @@ fun ExportBottomSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             formats.forEach { fmt ->
                 val isSelected = selectedFormat == fmt
                 val icon = when (fmt) {
                     ExportFormat.PDF_A4 -> Icons.Outlined.PictureAsPdf
+                    ExportFormat.PDF_A4_COLLAGE, ExportFormat.A4_COLLAGE_JPG -> Icons.Outlined.GridView
                     ExportFormat.PDF_FIT -> Icons.Outlined.Description
                     ExportFormat.JPG -> Icons.Outlined.Image
                     ExportFormat.PNG -> Icons.Outlined.PhotoLibrary
@@ -156,7 +170,7 @@ fun ExportBottomSheet(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.5.dp)
+                        .padding(vertical = 3.dp)
                         .clickable { selectedFormat = fmt }
                 ) {
                     Row(
@@ -173,18 +187,18 @@ fun ExportBottomSheet(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size(25.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = fmt.label,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = fmt.description,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -192,6 +206,53 @@ fun ExportBottomSheet(
                             selected = isSelected,
                             onClick = { selectedFormat = fmt }
                         )
+                    }
+                }
+            }
+
+            // A4 Collage Grid Options (when A4 Collage PDF or JPG is selected)
+            if (isCollageSelected) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "A4 拼页排版网格",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            A4CollageLayout.entries.forEach { layout ->
+                                FilterChip(
+                                    selected = selectedCollageLayout == layout,
+                                    onClick = { selectedCollageLayout = layout },
+                                    label = { Text(layout.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = selectedCollageLayout.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("绘制虚线裁剪引导线（方便打印裁剪）", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = drawCutLines, onCheckedChange = { drawCutLines = it })
+                        }
                     }
                 }
             }
@@ -204,7 +265,7 @@ fun ExportBottomSheet(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        onSaveToDevice(selectedFormat, selectedQuality)
+                        onSaveToDevice(selectedFormat, selectedQuality, selectedCollageLayout, drawCutLines)
                         onDismiss()
                     },
                     modifier = Modifier
@@ -218,7 +279,7 @@ fun ExportBottomSheet(
 
                 Button(
                     onClick = {
-                        onShare(selectedFormat, selectedQuality)
+                        onShare(selectedFormat, selectedQuality, selectedCollageLayout, drawCutLines)
                         onDismiss()
                     },
                     modifier = Modifier

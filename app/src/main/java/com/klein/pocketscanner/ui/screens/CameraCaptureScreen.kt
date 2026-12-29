@@ -82,7 +82,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.klein.pocketscanner.cv.DocumentEdgeDetector
-import com.klein.pocketscanner.cv.IdCardCompositor
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.DetectionGuidance
 import com.klein.pocketscanner.model.IdCardSide
 import com.klein.pocketscanner.model.NormalizedPoint
@@ -99,6 +99,7 @@ import kotlin.math.roundToInt
 fun CameraCaptureScreen(
     projectType: ProjectType,
     role: String,
+    certTemplate: CertTemplateType = CertTemplateType.ID_CARD,
     onBack: () -> Unit,
     onPhotoCaptured: (File, NormalizedQuad?) -> Unit,
     onSingleGalleryPicked: (Uri) -> Unit,
@@ -348,9 +349,9 @@ fun CameraCaptureScreen(
 
     val statusText = when {
         projectType == ProjectType.ID_CARD && smoothedQuad == null && role == IdCardSide.FRONT.roleKey ->
-            "请将身份证「人像面」置于框内 · 自动寻边"
+            "请将${certTemplate.shortLabel}「${certTemplate.slot1Title}」置于框内"
         projectType == ProjectType.ID_CARD && smoothedQuad == null && role == IdCardSide.BACK.roleKey ->
-            "请将身份证「国徽面」置于框内 · 自动寻边"
+            "请将${certTemplate.shortLabel}「${certTemplate.slot2Title}」置于框内"
         else -> guidance.message
     }
 
@@ -442,16 +443,17 @@ fun CameraCaptureScreen(
                         )
                     }
                 } else if (projectType == ProjectType.ID_CARD) {
-                    // Subtle ID card reference frame when searching
+                    // Exact physical template aspect ratio guide box (ID Card / Hukou / Driver's License / Bank Card / Passport)
                     val boxW = w * 0.84f
-                    val boxH = boxW / IdCardCompositor.ID_CARD_ASPECT_RATIO
-                    val left = (w - boxW) / 2f
+                    val boxH = (boxW / certTemplate.aspectRatio).coerceAtMost(h * 0.56f)
+                    val adjustedW = boxH * certTemplate.aspectRatio
+                    val left = (w - adjustedW) / 2f
                     val top = (h - boxH) / 2f - h * 0.04f
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = Color.White.copy(alpha = 0.58f),
                         topLeft = Offset(left, top),
-                        size = Size(boxW, boxH),
-                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        size = Size(adjustedW, boxH),
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
                         style = Stroke(width = 2.dp.toPx())
                     )
                 }

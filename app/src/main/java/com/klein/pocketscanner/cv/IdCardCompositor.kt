@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.IdCardLayoutMode
 import com.klein.pocketscanner.model.WatermarkConfig
 import java.text.SimpleDateFormat
@@ -16,14 +17,14 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Composites ID card Front (portrait side) & Back (emblem side) onto:
- * - Standard A4 300-DPI sheet (2480 x 3508 px) at exact 1:1 physical GB-11643 size (85.6mm x 54.0mm)
+ * Composites any standard certificate/card Front & Back (ID Card, Hukou Booklet, Driver's License,
+ * Bank Card, Passport) onto:
+ * - Standard A4 300-DPI sheet (2480 x 3508 px, 210mm x 297mm) at exact 1:1 physical millimeter scale
  * - Or Compact High-Res electronic sheet (1440 x 1960 px)
  * And overlays customizable anti-theft diagonal security watermarks.
  */
 object IdCardCompositor {
 
-    // Physical standard dimensions in millimeters
     const val A4_WIDTH_MM = 210.0f
     const val A4_HEIGHT_MM = 297.0f
     const val ID_CARD_WIDTH_MM = 85.6f
@@ -32,20 +33,32 @@ object IdCardCompositor {
     const val ID_CARD_ASPECT_RATIO = ID_CARD_WIDTH_MM / ID_CARD_HEIGHT_MM
 
     /**
-     * Computes exact pixel size of an ID card on an A4 canvas of width [a4WidthPx] and height [a4HeightPx].
+     * Computes exact pixel size (width, height, cornerRadius) of [template] on an A4 canvas of
+     * [a4WidthPx] x [a4HeightPx], preserving true 1:1 physical millimeter dimensions.
      */
-    fun computeRealSizeCardPixels(a4WidthPx: Int, a4HeightPx: Int): Triple<Int, Int, Float> {
-        val cardW = ((ID_CARD_WIDTH_MM / A4_WIDTH_MM) * a4WidthPx).roundToInt()
-        val cardH = ((ID_CARD_HEIGHT_MM / A4_HEIGHT_MM) * a4HeightPx).roundToInt()
-        val cornerRadius = (ID_CARD_CORNER_RADIUS_MM / ID_CARD_WIDTH_MM) * cardW
+    fun computeRealSizeTemplatePixels(
+        a4WidthPx: Int,
+        a4HeightPx: Int,
+        template: CertTemplateType = CertTemplateType.ID_CARD
+    ): Triple<Int, Int, Float> {
+        val cardW = ((template.widthMm / A4_WIDTH_MM) * a4WidthPx).roundToInt()
+        val cardH = ((template.heightMm / A4_HEIGHT_MM) * a4HeightPx).roundToInt()
+        val cornerRadius = (template.cornerRadiusMm / template.widthMm) * cardW
         return Triple(cardW, cardH, cornerRadius)
     }
+
+    /**
+     * Legacy helper preserved for backward compatibility.
+     */
+    fun computeRealSizeCardPixels(a4WidthPx: Int, a4HeightPx: Int): Triple<Int, Int, Float> =
+        computeRealSizeTemplatePixels(a4WidthPx, a4HeightPx, CertTemplateType.ID_CARD)
 
     fun composeIdCardSheet(
         frontBitmap: Bitmap?,
         backBitmap: Bitmap?,
         layoutMode: IdCardLayoutMode,
         watermark: WatermarkConfig,
+        template: CertTemplateType = CertTemplateType.ID_CARD,
         previewScale: Boolean = false
     ): Bitmap {
         val (canvasW, canvasH) = when (layoutMode) {
@@ -61,15 +74,17 @@ object IdCardCompositor {
 
         when (layoutMode) {
             IdCardLayoutMode.A4_REAL_SIZE -> {
-                val (cardW, cardH, radius) = computeRealSizeCardPixels(canvasW, canvasH)
+                val (cardW, cardH, radius) = computeRealSizeTemplatePixels(canvasW, canvasH, template)
                 val left = (canvasW - cardW) / 2f
-                val gap = cardH * 0.34f
+                // Larger templates like Hukou (105mm tall x 2 = 210mm) use a slightly tighter vertical gap
+                val gapRatio = if (template.heightMm >= 85f) 0.18f else 0.34f
+                val gap = cardH * gapRatio
                 val totalBlockH = if (frontBitmap != null && backBitmap != null) {
                     cardH * 2f + gap
                 } else {
                     cardH.toFloat()
                 }
-                val startTop = (canvasH - totalBlockH) / 2f
+                val startTop = ((canvasH - totalBlockH) / 2f).coerceAtLeast(canvasH * 0.04f)
 
                 var currentTop = startTop
                 if (frontBitmap != null) {
@@ -84,16 +99,27 @@ object IdCardCompositor {
                     cardRects.add(rect)
                 }
                 if (frontBitmap == null && backBitmap == null) {
-                    drawPlaceholderSlots(canvas, left, startTop, cardW.toFloat(), cardH.toFloat(), radius, gap)
+                    drawPlaceholderSlots(
+                        canvas = canvas,
+                        left = left,
+                        startTop = ((canvasH - (cardH * 2f + gap)) / 2f).coerceAtLeast(canvasH * 0.04f),
+                        cardW = cardW.toFloat(),
+                        cardH = cardH.toFloat(),
+                        radius = radius,
+                        gap = gap,
+                        slot1Label = "待添加：${template.slot1Title}",
+                        slot2Label = "待添加：${template.slot2Title}"
+                    )
                 }
             }
 
             IdCardLayoutMode.COMPACT_CARD -> {
-                val cardW = canvasW * 0.82f
-                val cardH = cardW / ID_CARD_ASPECT_RATIO
-                val radius = (ID_CARD_CORNER_RADIUS_MM / ID_CARD_WIDTH_MM) * cardW
-                val left = (canvasW - cardW) / 2f
-                val gap = cardH * 0.16f
+                val cardW = canvasW * 0.84f
+                val cardH = (cardW / template.aspectRatio).coerceAtMost(canvasH * 0.42f)
+                val adjustedW = cardH * template.aspectRatio
+                val radius = (template.cornerRadiusMm / template.widthMm) * adjustedW
+                val left = (canvasW - adjustedW) / 2f
+                val gap = cardH * 0.14f
                 val totalBlockH = if (frontBitmap != null && backBitmap != null) {
                     cardH * 2f + gap
                 } else {
@@ -102,18 +128,28 @@ object IdCardCompositor {
                 var currentTop = (canvasH - totalBlockH) / 2f
 
                 if (frontBitmap != null) {
-                    val rect = RectF(left, currentTop, left + cardW, currentTop + cardH)
+                    val rect = RectF(left, currentTop, left + adjustedW, currentTop + cardH)
                     drawRoundedCard(canvas, frontBitmap, rect, radius)
                     cardRects.add(rect)
                     currentTop += cardH + gap
                 }
                 if (backBitmap != null) {
-                    val rect = RectF(left, currentTop, left + cardW, currentTop + cardH)
+                    val rect = RectF(left, currentTop, left + adjustedW, currentTop + cardH)
                     drawRoundedCard(canvas, backBitmap, rect, radius)
                     cardRects.add(rect)
                 }
                 if (frontBitmap == null && backBitmap == null) {
-                    drawPlaceholderSlots(canvas, left, currentTop, cardW, cardH, radius, gap)
+                    drawPlaceholderSlots(
+                        canvas = canvas,
+                        left = left,
+                        startTop = (canvasH - (cardH * 2f + gap)) / 2f,
+                        cardW = adjustedW,
+                        cardH = cardH,
+                        radius = radius,
+                        gap = gap,
+                        slot1Label = "待添加：${template.slot1Title}",
+                        slot2Label = "待添加：${template.slot2Title}"
+                    )
                 }
             }
         }
@@ -135,7 +171,7 @@ object IdCardCompositor {
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = (dstRect.width() * 0.0025f).coerceAtLeast(1.5f)
+            strokeWidth = (dstRect.width() * 0.0022f).coerceAtLeast(1.5f)
             color = Color.argb(65, 100, 116, 139)
         }
 
@@ -157,7 +193,9 @@ object IdCardCompositor {
         cardW: Float,
         cardH: Float,
         radius: Float,
-        gap: Float
+        gap: Float,
+        slot1Label: String,
+        slot2Label: String
     ) {
         val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -166,15 +204,15 @@ object IdCardCompositor {
         }
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(148, 163, 184)
-            textSize = cardH * 0.08f
+            textSize = (cardH * 0.08f).coerceIn(22f, 48f)
             textAlign = Paint.Align.CENTER
         }
         val r1 = RectF(left, startTop, left + cardW, startTop + cardH)
         val r2 = RectF(left, startTop + cardH + gap, left + cardW, startTop + cardH * 2f + gap)
         canvas.drawRoundRect(r1, radius, radius, dashPaint)
         canvas.drawRoundRect(r2, radius, radius, dashPaint)
-        canvas.drawText("待添加：人像面（正面）", r1.centerX(), r1.centerY(), textPaint)
-        canvas.drawText("待添加：国徽面（反面）", r2.centerX(), r2.centerY(), textPaint)
+        canvas.drawText(slot1Label, r1.centerX(), r1.centerY(), textPaint)
+        canvas.drawText(slot2Label, r2.centerX(), r2.centerY(), textPaint)
     }
 
     private fun drawSecurityWatermark(
@@ -203,13 +241,12 @@ object IdCardCompositor {
         }
 
         val targetBounds = if (!config.fullPageTiled && cardRects.isNotEmpty()) {
-            // Cover card union expanded by 12% margin so watermark crosses card edges (harder to forge/crop)
             val minL = cardRects.minOf { it.left }
             val minT = cardRects.minOf { it.top }
             val maxR = cardRects.maxOf { it.right }
             val maxB = cardRects.maxOf { it.bottom }
-            val padX = (maxR - minL) * 0.14f
-            val padY = (maxB - minT) * 0.10f
+            val padX = (maxR - minL) * 0.12f
+            val padY = (maxB - minT) * 0.09f
             RectF(
                 (minL - padX).coerceAtLeast(0f),
                 (minT - padY).coerceAtLeast(0f),

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,10 +36,12 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.klein.pocketscanner.data.ProjectRepository
+import com.klein.pocketscanner.model.A4CollageLayout
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.ProjectType
@@ -73,22 +78,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     projects: List<ScanProject>,
     repository: ProjectRepository,
     onStartDocumentCamera: () -> Unit,
-    onStartIdCardStudio: () -> Unit,
+    onStartCertStudio: (CertTemplateType) -> Unit,
     onImportGalleryToNewDocument: (List<Uri>) -> Unit,
     onOpenProject: (ScanProject) -> Unit,
     onDeleteProject: (ScanProject) -> Unit,
-    onSaveExport: (ScanProject, ExportFormat, ExportQuality) -> Unit,
-    onShareExport: (ScanProject, ExportFormat, ExportQuality) -> Unit
+    onSaveExport: (ScanProject, ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit,
+    onShareExport: (ScanProject, ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<ProjectType?>(null) }
     var exportingProject by remember { mutableStateOf<ScanProject?>(null) }
     var deletingProject by remember { mutableStateOf<ScanProject?>(null) }
+    var showCertTemplatePicker by remember { mutableStateOf(false) }
 
     val multiGalleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
@@ -164,8 +171,8 @@ fun HomeScreen(
             ) {
                 HeroActionCard(
                     modifier = Modifier.weight(1f),
-                    title = "文档扫描",
-                    subtitle = "实时寻边自动抓拍\n无光晕柔和增强",
+                    title = "文档 / 发票",
+                    subtitle = "实时寻边 · 智能修补\n多张发票自动拼 A4",
                     icon = Icons.Outlined.DocumentScanner,
                     gradientColors = listOf(Color(0xFF0D9488), Color(0xFF0F766E)),
                     onClick = onStartDocumentCamera
@@ -173,11 +180,11 @@ fun HomeScreen(
 
                 HeroActionCard(
                     modifier = Modifier.weight(1f),
-                    title = "身份证 / 证件",
-                    subtitle = "防伪原色 1:1 排 A4\n自定义防盗用水印",
+                    title = "证件 / 卡证 1:1",
+                    subtitle = "身份证 · 户口本 · 护照\n驾驶证 · 银行卡水印",
                     icon = Icons.Outlined.Badge,
                     gradientColors = listOf(Color(0xFF0284C7), Color(0xFF0369A1)),
-                    onClick = onStartIdCardStudio
+                    onClick = { showCertTemplatePicker = true }
                 )
             }
         }
@@ -295,9 +302,71 @@ fun HomeScreen(
         ExportBottomSheet(
             project = proj,
             onDismiss = { exportingProject = null },
-            onSaveToDevice = { fmt, q -> onSaveExport(proj, fmt, q) },
-            onShare = { fmt, q -> onShareExport(proj, fmt, q) }
+            onSaveToDevice = { fmt, q, collage, cut -> onSaveExport(proj, fmt, q, collage, cut) },
+            onShare = { fmt, q, collage, cut -> onShareExport(proj, fmt, q, collage, cut) }
         )
+    }
+
+    if (showCertTemplatePicker) {
+        ModalBottomSheet(onDismissRequest = { showCertTemplatePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "选择证件 / 卡证 1:1 模板",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "均按国标 / ISO 真实毫米尺寸精确排布到 A4 纸，打印即 1:1 复印件",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                CertTemplateType.entries.forEach { tpl ->
+                    Surface(
+                        onClick = {
+                            showCertTemplatePicker = false
+                            onStartCertStudio(tpl)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tpl.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${tpl.slot1Title} + ${tpl.slot2Title} · ${tpl.sizeDesc}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                Icons.Outlined.Badge,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
     }
 
     deletingProject?.let { proj ->
@@ -458,7 +527,11 @@ private fun ProjectListItemCard(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = project.type.label,
+                            text = if (project.type == ProjectType.ID_CARD) {
+                                project.certTemplate.shortLabel
+                            } else {
+                                project.type.label
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )

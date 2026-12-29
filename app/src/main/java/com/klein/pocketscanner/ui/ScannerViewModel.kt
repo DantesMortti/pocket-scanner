@@ -10,7 +10,9 @@ import com.klein.pocketscanner.cv.DocumentEdgeDetector
 import com.klein.pocketscanner.cv.OpenCvBridge
 import com.klein.pocketscanner.data.ProjectRepository
 import com.klein.pocketscanner.export.DocumentExporter
+import com.klein.pocketscanner.model.A4CollageLayout
 import com.klein.pocketscanner.model.AspectRatioPreset
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.IdCardLayoutMode
@@ -28,9 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Draft session holding an active image being cropped & filtered before committing to disk.
- */
 data class CropDraftSession(
     val projectId: String?,
     val projectType: ProjectType,
@@ -47,6 +46,12 @@ data class CropDraftSession(
     val qualityHint: String? = null
 )
 
+data class RetouchDraftSession(
+    val projectId: String,
+    val pageId: String,
+    val bitmap: Bitmap
+)
+
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = ProjectRepository(application.applicationContext)
@@ -61,6 +66,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _cropDraft = MutableStateFlow<CropDraftSession?>(null)
     val cropDraft: StateFlow<CropDraftSession?> = _cropDraft.asStateFlow()
 
+    private val _retouchDraft = MutableStateFlow<RetouchDraftSession?>(null)
+    val retouchDraft: StateFlow<RetouchDraftSession?> = _retouchDraft.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -74,10 +82,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearToast() {
         _toastMessage.value = null
-    }
-
-    fun postMessage(msg: String) {
-        _toastMessage.value = msg
     }
 
     fun refreshProjects() {
@@ -96,9 +100,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun createIdCardProjectAndOpen(onCreated: (ScanProject) -> Unit) {
+    fun createCertProjectAndOpen(
+        template: CertTemplateType = CertTemplateType.ID_CARD,
+        onCreated: (ScanProject) -> Unit
+    ) {
         viewModelScope.launch {
-            val created = repository.createNewProject(ProjectType.ID_CARD)
+            val created = repository.createNewProject(ProjectType.ID_CARD, certTemplate = template)
             _currentProject.value = created
             refreshProjects()
             onCreated(created)
@@ -131,6 +138,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateIdCardSettings(
         projectId: String,
+        certTemplate: CertTemplateType? = null,
         layoutMode: IdCardLayoutMode? = null,
         watermarkConfig: WatermarkConfig? = null
     ) {
@@ -139,6 +147,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 ?: repository.loadProject(projectId)
                 ?: return@launch
             val updated = proj.copy(
+                certTemplate = certTemplate ?: proj.certTemplate,
                 idLayoutMode = layoutMode ?: proj.idLayoutMode,
                 watermarkConfig = watermarkConfig ?: proj.watermarkConfig
             )
@@ -148,11 +157,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Starts a single-image crop & filter session from a captured camera file.
-     * Uses high-resolution OpenCV detection (or blends with live preview quad hint if detection missed)
-     * plus smart scene-aware default filter (ID_NATURAL for ID cards, SOFT_ENHANCE for documents).
-     */
     fun prepareCropFromFile(
         file: File,
         liveHintQuad: NormalizedQuad?,
@@ -174,11 +178,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val sharpness = DocumentEdgeDetector.assessSharpness(bmp)
                 val defaultFilter = ScanFilterType.defaultForProject(projectType)
-                val defaultAspect = if (projectType == ProjectType.ID_CARD) {
-                    AspectRatioPreset.ID_CARD
-                } else {
-                    AspectRatioPreset.AUTO_TRUE
-                }
                 CropDraftSession(
                     projectId = projectId,
                     projectType = projectType,
@@ -188,7 +187,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     initialQuad = chosenQuad,
                     initialFilter = defaultFilter,
                     initialFilterStrength = defaultFilter.defaultStrength,
-                    initialAspectPreset = defaultAspect,
+                    initialAspectPreset = AspectRatioPreset.AUTO_TRUE,
                     qualityHint = sharpness.hintMessage
                 )
             }
@@ -217,11 +216,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 val detected = DocumentEdgeDetector.detectQuad(bmp)
                 val sharpness = DocumentEdgeDetector.assessSharpness(bmp)
                 val defaultFilter = ScanFilterType.defaultForProject(projectType)
-                val defaultAspect = if (projectType == ProjectType.ID_CARD) {
-                    AspectRatioPreset.ID_CARD
-                } else {
-                    AspectRatioPreset.AUTO_TRUE
-                }
                 CropDraftSession(
                     projectId = projectId,
                     projectType = projectType,
@@ -231,7 +225,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     initialQuad = detected,
                     initialFilter = defaultFilter,
                     initialFilterStrength = defaultFilter.defaultStrength,
-                    initialAspectPreset = defaultAspect,
+                    initialAspectPreset = AspectRatioPreset.AUTO_TRUE,
                     qualityHint = sharpness.hintMessage
                 )
             }
@@ -245,9 +239,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Batch import multiple gallery images into a document project with OpenCV soft edge detection & SOFT_ENHANCE.
-     */
     fun importBatchUrisToDocument(
         uris: List<Uri>,
         existingProjectId: String?,
@@ -300,7 +291,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             _currentProject.value = finalProject
             refreshProjects()
             _isBusy.value = false
-            _toastMessage.value = "已使用柔和增强导入 ${uris.size} 页文档，点击任意页可微调"
+            _toastMessage.value = "已柔和切边导入 ${uris.size} 页，支持导出 PDF 或 A4 拼页打印"
             onBatchComplete(finalProject)
         }
     }
@@ -340,6 +331,50 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _toastMessage.value = "无法加载原始图片"
             }
         }
+    }
+
+    fun prepareRetouchPage(
+        projectId: String,
+        pageId: String,
+        onReady: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val session = withContext(Dispatchers.IO) {
+                val proj = repository.loadProject(projectId) ?: return@withContext null
+                val page = proj.pages.find { it.id == pageId } ?: return@withContext null
+                val procFile = repository.getPageProcessedFile(projectId, page)
+                val bmp = BitmapIoUtils.decodeFile(procFile, maxDimension = 2200) ?: return@withContext null
+                RetouchDraftSession(projectId = projectId, pageId = pageId, bitmap = bmp)
+            }
+            _isBusy.value = false
+            if (session != null) {
+                _retouchDraft.value = session
+                onReady()
+            } else {
+                _toastMessage.value = "无法加载待修补图像"
+            }
+        }
+    }
+
+    fun commitRetouchDraft(retouchedBitmap: Bitmap, onDone: () -> Unit) {
+        val draft = _retouchDraft.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val saved = repository.saveRetouchedPageBitmap(draft.projectId, draft.pageId, retouchedBitmap)
+            _retouchDraft.value = null
+            _isBusy.value = false
+            if (saved != null) {
+                _currentProject.value = saved
+                refreshProjects()
+                _toastMessage.value = "智能修补结果已保存"
+            }
+            onDone()
+        }
+    }
+
+    fun discardRetouchDraft() {
+        _retouchDraft.value = null
     }
 
     fun commitCropDraft(
@@ -425,11 +460,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveExportToDevice(project: ScanProject, format: ExportFormat, quality: ExportQuality) {
+    fun saveExportToDevice(
+        project: ScanProject,
+        format: ExportFormat,
+        quality: ExportQuality,
+        collageLayout: A4CollageLayout = A4CollageLayout.AUTO,
+        drawCutLines: Boolean = true
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             val msg = runCatching {
-                exporter.exportAndSaveToDevice(project, format, quality)
+                exporter.exportAndSaveToDevice(project, format, quality, collageLayout, drawCutLines)
             }.getOrElse { e ->
                 "导出失败：${e.message ?: "未知错误"}"
             }
@@ -442,12 +483,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         project: ScanProject,
         format: ExportFormat,
         quality: ExportQuality,
+        collageLayout: A4CollageLayout = A4CollageLayout.AUTO,
+        drawCutLines: Boolean = true,
         onShareIntentReady: (Intent) -> Unit
     ) {
         viewModelScope.launch {
             _isBusy.value = true
             val intentResult = runCatching {
-                val res = exporter.exportToCache(project, format, quality)
+                val res = exporter.exportToCache(project, format, quality, collageLayout, drawCutLines)
                 exporter.buildShareIntent(res)
             }
             _isBusy.value = false

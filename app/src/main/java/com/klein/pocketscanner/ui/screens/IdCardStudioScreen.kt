@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Healing
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Shield
@@ -73,6 +74,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.klein.pocketscanner.data.ProjectRepository
+import com.klein.pocketscanner.model.A4CollageLayout
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.IdCardLayoutMode
@@ -104,11 +107,13 @@ fun IdCardStudioScreen(
     onCaptureSide: (IdCardSide) -> Unit,
     onPickSideFromGallery: (IdCardSide, Uri) -> Unit,
     onEditExistingSide: (ScannedPage) -> Unit,
+    onRetouchExistingSide: (ScannedPage) -> Unit,
+    onUpdateCertTemplate: (CertTemplateType) -> Unit,
     onUpdateLayoutMode: (IdCardLayoutMode) -> Unit,
     onUpdateWatermark: (WatermarkConfig) -> Unit,
     onRenameProject: (String) -> Unit,
-    onSaveExport: (ExportFormat, ExportQuality) -> Unit,
-    onShareExport: (ExportFormat, ExportQuality) -> Unit
+    onSaveExport: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit,
+    onShareExport: (ExportFormat, ExportQuality, A4CollageLayout, Boolean) -> Unit
 ) {
     var compositePreview by remember { mutableStateOf<Bitmap?>(null) }
     var showZoomPreview by remember { mutableStateOf(false) }
@@ -130,7 +135,7 @@ fun IdCardStudioScreen(
         if (uri != null) onPickSideFromGallery(IdCardSide.BACK, uri)
     }
 
-    LaunchedEffect(project.pages, project.idLayoutMode, project.watermarkConfig) {
+    LaunchedEffect(project.pages, project.certTemplate, project.idLayoutMode, project.watermarkConfig, project.updatedAt) {
         compositePreview = repository.renderIdCardCompositeBitmap(project, previewScale = true)
     }
 
@@ -156,7 +161,7 @@ fun IdCardStudioScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "1:1 身份证防伪原色排版工作台",
+                                text = "${project.certTemplate.label} · ${project.certTemplate.sizeDesc}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -258,7 +263,7 @@ fun IdCardStudioScreen(
             ) {
                 IdSideSlotCard(
                     modifier = Modifier.weight(1f),
-                    side = IdCardSide.FRONT,
+                    title = project.certTemplate.slot1Title,
                     page = frontPage,
                     onCamera = { onCaptureSide(IdCardSide.FRONT) },
                     onGallery = {
@@ -266,12 +271,13 @@ fun IdCardStudioScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    onEdit = { frontPage?.let(onEditExistingSide) }
+                    onEdit = { frontPage?.let(onEditExistingSide) },
+                    onRetouch = { frontPage?.let(onRetouchExistingSide) }
                 )
 
                 IdSideSlotCard(
                     modifier = Modifier.weight(1f),
-                    side = IdCardSide.BACK,
+                    title = project.certTemplate.slot2Title,
                     page = backPage,
                     onCamera = { onCaptureSide(IdCardSide.BACK) },
                     onGallery = {
@@ -279,8 +285,39 @@ fun IdCardStudioScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    onEdit = { backPage?.let(onEditExistingSide) }
+                    onEdit = { backPage?.let(onEditExistingSide) },
+                    onRetouch = { backPage?.let(onRetouchExistingSide) }
                 )
+            }
+
+            // Certificate Physical Template Switcher (ID Card / Hukou / Driver's License / Bank Card / Passport)
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("证件物理尺寸模板（1:1 毫米级对齐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CertTemplateType.entries.forEach { tpl ->
+                            FilterChip(
+                                selected = project.certTemplate == tpl,
+                                onClick = { onUpdateCertTemplate(tpl) },
+                                label = { Text(tpl.shortLabel) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${project.certTemplate.label}：${project.certTemplate.sizeDesc}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Card(
@@ -513,11 +550,12 @@ fun IdCardStudioScreen(
 @Composable
 private fun IdSideSlotCard(
     modifier: Modifier = Modifier,
-    side: IdCardSide,
+    title: String,
     page: ScannedPage?,
     onCamera: () -> Unit,
     onGallery: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onRetouch: () -> Unit
 ) {
     val hasCaptured = page != null
     Card(
@@ -540,9 +578,11 @@ private fun IdSideSlotCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = side.title,
+                    text = title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
@@ -579,14 +619,27 @@ private fun IdSideSlotCard(
             }
 
             if (hasCaptured) {
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = onEdit,
-                    modifier = Modifier.fillMaxWidth()
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("微调切边 / 滤镜", style = MaterialTheme.typography.labelMedium)
+                    TextButton(
+                        onClick = onEdit,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("切边", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = onRetouch,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Outlined.Healing, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("修补", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }

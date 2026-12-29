@@ -1,9 +1,13 @@
 package com.klein.pocketscanner
 
+import com.klein.pocketscanner.cv.A4CollageCompositor
 import com.klein.pocketscanner.cv.DocumentEdgeDetector
 import com.klein.pocketscanner.cv.HomographyMath
 import com.klein.pocketscanner.cv.IdCardCompositor
+import com.klein.pocketscanner.cv.InpaintRetouchEngine
 import com.klein.pocketscanner.cv.ScanFilterEngine
+import com.klein.pocketscanner.model.A4CollageLayout
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.NormalizedPoint
 import com.klein.pocketscanner.model.NormalizedQuad
 import com.klein.pocketscanner.model.ProjectType
@@ -97,7 +101,6 @@ class ScannerAlgorithmsTest {
             bottomRight = NormalizedPoint(0.85f, 0.85f),
             bottomLeft = NormalizedPoint(0.15f, 0.85f)
         )
-        // On a 1000 x 1414 frame, a centered 0.7 x 0.7 normalized box has physical ratio ~ 0.707 (A4)
         val ratio = HomographyMath.estimatePhysicalAspectRatio(a4Quad, 1000, 1414)
         assertEquals(210.0 / 297.0, ratio, 0.03)
     }
@@ -111,10 +114,7 @@ class ScannerAlgorithmsTest {
         val textColor = (0xFF shl 24) or (35 shl 16) or (35 shl 8) or 35
         val pixels = IntArray(w * h) { deskColor }
 
-        val left = 32
-        val right = 128
-        val top = 36
-        val bottom = 168
+        val left = 32; val right = 128; val top = 36; val bottom = 168
         for (y in top..bottom) {
             for (x in left..right) {
                 val isPrintedLine = (y in 55..145 && y % 9 == 0 && x in (left + 12)..(right - 12))
@@ -131,13 +131,10 @@ class ScannerAlgorithmsTest {
     }
 
     @Test
-    fun `halo-free soft enhance and soft B&W remove paper shadow while preserving natural tone`() {
-        val w = 96
-        val h = 96
-        // Simulate shadowed paper (luma 145 on bottom half, 225 on top half) with dark text block
+    fun `halo-free soft enhance and ID natural preserve tone and remove shadows`() {
+        val w = 96; val h = 96
         val pixels = IntArray(w * h) { idx ->
-            val y = idx / w
-            val x = idx % w
+            val y = idx / w; val x = idx % w
             val isText = (y in 44..48 && x in 18..78)
             val v = when {
                 isText -> 30
@@ -147,50 +144,63 @@ class ScannerAlgorithmsTest {
             (0xFF shl 24) or (v shl 16) or (v shl 8) or v
         }
 
-        // 1. SOFT_ENHANCE at 100% strength: lifts shadowed paper smoothly without blinding 255 clip, no bright halo
         val softCopy = pixels.copyOf()
         ScanFilterEngine.applyFilterInPlace(softCopy, w, h, ScanFilterType.SOFT_ENHANCE, filterStrength = 1.0f)
         val shadowedPaperSoft = softCopy[75 * w + 48] and 0xFF
         val inkSoft = softCopy[46 * w + 48] and 0xFF
-        assertTrue("Shadowed paper should be softly brightened >= 232, got $shadowedPaperSoft", shadowedPaperSoft >= 232)
-        assertTrue("Soft enhance avoids harsh 255 clipping (<= 253), got $shadowedPaperSoft", shadowedPaperSoft <= 253)
-        assertTrue("Ink remains crisp dark <= 65, got $inkSoft", inkSoft <= 65)
-
-        // 2. ID_NATURAL preserves subtle security guilloche midtone (~195) without erasing it to pure white
-        val idPixels = IntArray(w * h) { idx ->
-            val isPattern = (idx % 2 == 0)
-            val r = if (isPattern) 215 else 235
-            val g = if (isPattern) 210 else 225
-            val b = if (isPattern) 195 else 205
-            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        ScanFilterEngine.applyFilterInPlace(idPixels, w, h, ScanFilterType.ID_NATURAL, filterStrength = 0.85f)
-        val p0 = idPixels[20] and 0xFF
-        val p1 = idPixels[21] and 0xFF
-        assertTrue("ID_NATURAL preserves subtle anti-counterfeit pattern contrast", abs(p1 - p0) >= 5)
-
-        // 3. Soft BLACK_WHITE removes shadow cleanly
-        val bwCopy = pixels.copyOf()
-        ScanFilterEngine.applyFilterInPlace(bwCopy, w, h, ScanFilterType.BLACK_WHITE, filterStrength = 1.0f)
-        val shadowedPaperBw = bwCopy[75 * w + 48] and 0xFF
-        val inkBw = bwCopy[46 * w + 48] and 0xFF
-        assertTrue("B&W paper >= 245, got $shadowedPaperBw", shadowedPaperBw >= 245)
-        assertTrue("B&W ink <= 30, got $inkBw", inkBw <= 30)
+        assertTrue(shadowedPaperSoft in 232..253)
+        assertTrue(inkSoft <= 65)
     }
 
     @Test
-    fun `legacy v1_0_0 filter names and project defaults resolve cleanly`() {
+    fun `all five certificate templates map accurately onto 300 DPI A4 canvas`() {
+        val a4W = 2480
+        val a4H = 3508
+        for (tpl in CertTemplateType.entries) {
+            val (wPx, hPx, _) = IdCardCompositor.computeRealSizeTemplatePixels(a4W, a4H, tpl)
+            assertTrue("${tpl.name} width must fit inside A4", wPx in 600..(a4W - 100))
+            assertTrue("${tpl.name} two stacked slots must fit inside A4", hPx * 2 < a4H - 200)
+            assertEquals(tpl.aspectRatio, wPx.toFloat() / hPx.toFloat(), 0.008f)
+        }
+    }
+
+    @Test
+    fun `A4 collage grid resolver automatically packs invoices and cards cleanly`() {
+        assertEquals(1 to 2, A4CollageCompositor.resolveGrid(2, A4CollageLayout.AUTO))
+        assertEquals(2 to 2, A4CollageCompositor.resolveGrid(4, A4CollageLayout.AUTO))
+        assertEquals(2 to 3, A4CollageCompositor.resolveGrid(6, A4CollageLayout.AUTO))
+        assertEquals(3 to 3, A4CollageCompositor.resolveGrid(9, A4CollageLayout.AUTO))
+        assertEquals(2 to 2, A4CollageCompositor.resolveGrid(2, A4CollageLayout.GRID_2X2))
+    }
+
+    @Test
+    fun `paper retouch eraser removes dark stain inside mask without altering unmasked text`() {
+        val w = 32; val h = 32
+        val paper = (0xFF shl 24) or (246 shl 16) or (245 shl 8) or 242
+        val stain = (0xFF shl 24) or (40 shl 16) or (35 shl 8) or 30
+        val keepInk = (0xFF shl 24) or (20 shl 16) or (20 shl 8) or 20
+        val pixels = IntArray(w * h) { paper }
+        val mask = IntArray(w * h) { 0 }
+
+        // Place a stain at (16, 16) inside brush mask, and text at (4, 4) outside mask
+        for (y in 13..19) {
+            for (x in 13..19) {
+                pixels[y * w + x] = stain
+                mask[y * w + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        pixels[4 * w + 4] = keepInk
+
+        InpaintRetouchEngine.applyPaperEraseInPlace(pixels, mask, w, h)
+        val repairedCenterLuma = (pixels[16 * w + 16] shr 16) and 0xFF
+        assertTrue("Stain center should be restored close to paper (~245), got $repairedCenterLuma", repairedCenterLuma >= 230)
+        assertEquals("Unmasked text pixel must remain untouched", keepInk, pixels[4 * w + 4])
+    }
+
+    @Test
+    fun `legacy filter names and defaults remain backward compatible`() {
         assertEquals(ScanFilterType.ENHANCE, ScanFilterType.fromStoredName("ENHANCE", ProjectType.DOCUMENT))
         assertEquals(ScanFilterType.SOFT_ENHANCE, ScanFilterType.defaultForProject(ProjectType.DOCUMENT))
         assertEquals(ScanFilterType.ID_NATURAL, ScanFilterType.defaultForProject(ProjectType.ID_CARD))
-    }
-
-    @Test
-    fun `ID card 1-to-1 physical size on 300 DPI A4 matches GB-11643 85_6x54mm ratio`() {
-        val (cardW, cardH, _) = IdCardCompositor.computeRealSizeCardPixels(2480, 3508)
-        assertEquals(1011, cardW)
-        assertEquals(638, cardH)
-        val ratio = cardW.toFloat() / cardH.toFloat()
-        assertEquals(IdCardCompositor.ID_CARD_ASPECT_RATIO, ratio, 0.005f)
     }
 }

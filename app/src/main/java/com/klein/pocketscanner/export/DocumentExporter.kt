@@ -14,7 +14,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.klein.pocketscanner.cv.A4CollageCompositor
 import com.klein.pocketscanner.data.ProjectRepository
+import com.klein.pocketscanner.model.A4CollageLayout
 import com.klein.pocketscanner.model.ExportFormat
 import com.klein.pocketscanner.model.ExportQuality
 import com.klein.pocketscanner.model.ProjectType
@@ -39,7 +41,8 @@ data class ExportResult(
 )
 
 /**
- * Standardized multi-format document exporter with selectable DPI / compression quality tiers.
+ * Standardized multi-format document exporter with selectable DPI / compression quality tiers
+ * and multi-invoice / multi-card A4 Collage sheet generation.
  */
 class DocumentExporter(
     private val context: Context,
@@ -52,7 +55,9 @@ class DocumentExporter(
     suspend fun exportToCache(
         project: ScanProject,
         format: ExportFormat,
-        quality: ExportQuality = ExportQuality.HIGH_PRINT
+        quality: ExportQuality = ExportQuality.HIGH_PRINT,
+        collageLayout: A4CollageLayout = A4CollageLayout.AUTO,
+        drawCutLines: Boolean = true
     ): ExportResult = withContext(Dispatchers.IO) {
         val cutoff = System.currentTimeMillis() - 3600_000L
         exportCacheDir.listFiles()?.forEach { f ->
@@ -80,6 +85,56 @@ class DocumentExporter(
                         files = listOf(outFile),
                         mimeType = "application/pdf",
                         savedLocationMessage = outFile.name
+                    )
+                }
+
+                ExportFormat.PDF_A4_COLLAGE -> {
+                    val outFile = File(exportCacheDir, "${safeBaseName}_A4拼页_${stamp}.pdf")
+                    val sheets = A4CollageCompositor.composeA4CollageSheets(
+                        bitmaps = sourceBitmaps,
+                        layout = collageLayout,
+                        quality = quality,
+                        drawCutLines = drawCutLines
+                    )
+                    try {
+                        writePdf(
+                            bitmaps = sheets,
+                            outputFile = outFile,
+                            fitA4 = true,
+                            fullBleedA4 = true,
+                            jpegQuality = quality.jpegQuality
+                        )
+                    } finally {
+                        sheets.forEach { it.recycle() }
+                    }
+                    ExportResult(
+                        files = listOf(outFile),
+                        mimeType = "application/pdf",
+                        savedLocationMessage = outFile.name
+                    )
+                }
+
+                ExportFormat.A4_COLLAGE_JPG -> {
+                    val sheets = A4CollageCompositor.composeA4CollageSheets(
+                        bitmaps = sourceBitmaps,
+                        layout = collageLayout,
+                        quality = quality,
+                        drawCutLines = drawCutLines
+                    )
+                    val files = try {
+                        sheets.mapIndexed { idx, sheet ->
+                            val suffix = if (sheets.size > 1) "_A4拼页${idx + 1}" else "_A4拼页"
+                            val f = File(exportCacheDir, "${safeBaseName}${suffix}_${stamp}.jpg")
+                            BitmapIoUtils.saveJpeg(sheet, f, quality = quality.jpegQuality)
+                            f
+                        }
+                    } finally {
+                        sheets.forEach { it.recycle() }
+                    }
+                    ExportResult(
+                        files = files,
+                        mimeType = "image/jpeg",
+                        savedLocationMessage = "${files.size} 张 A4 拼页图"
                     )
                 }
 
@@ -150,10 +205,14 @@ class DocumentExporter(
     suspend fun exportAndSaveToDevice(
         project: ScanProject,
         format: ExportFormat,
-        quality: ExportQuality = ExportQuality.HIGH_PRINT
+        quality: ExportQuality = ExportQuality.HIGH_PRINT,
+        collageLayout: A4CollageLayout = A4CollageLayout.AUTO,
+        drawCutLines: Boolean = true
     ): String = withContext(Dispatchers.IO) {
-        val result = exportToCache(project, format, quality)
-        val isPdf = format == ExportFormat.PDF_A4 || format == ExportFormat.PDF_FIT
+        val result = exportToCache(project, format, quality, collageLayout, drawCutLines)
+        val isPdf = format == ExportFormat.PDF_A4 ||
+            format == ExportFormat.PDF_FIT ||
+            format == ExportFormat.PDF_A4_COLLAGE
         val totalKb = (result.files.sumOf { it.length() } / 1024L).coerceAtLeast(1L)
         val sizeStr = if (totalKb >= 1024) String.format("%.1f MB", totalKb / 1024f) else "${totalKb} KB"
 
@@ -233,7 +292,6 @@ class DocumentExporter(
 
         try {
             bitmaps.forEachIndexed { index, rawBmp ->
-                // Pre-compress bitmap at selected JPEG tier when BALANCED/COMPACT to keep PDF file size lean
                 val bmp = if (jpegQuality < 92) {
                     val bos = ByteArrayOutputStream()
                     rawBmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, bos)

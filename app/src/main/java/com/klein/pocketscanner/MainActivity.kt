@@ -36,6 +36,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.klein.pocketscanner.cv.OpenCvBridge
+import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.ProjectType
 import com.klein.pocketscanner.ui.ScannerViewModel
 import com.klein.pocketscanner.ui.screens.CameraCaptureScreen
@@ -43,6 +44,7 @@ import com.klein.pocketscanner.ui.screens.CropFilterScreen
 import com.klein.pocketscanner.ui.screens.DocumentDetailScreen
 import com.klein.pocketscanner.ui.screens.HomeScreen
 import com.klein.pocketscanner.ui.screens.IdCardStudioScreen
+import com.klein.pocketscanner.ui.screens.InpaintRetouchScreen
 import com.klein.pocketscanner.ui.theme.PocketScannerTheme
 
 class MainActivity : ComponentActivity() {
@@ -69,6 +71,7 @@ private fun PocketScannerApp(
     val projects by vm.projects.collectAsState()
     val currentProject by vm.currentProject.collectAsState()
     val cropDraft by vm.cropDraft.collectAsState()
+    val retouchDraft by vm.retouchDraft.collectAsState()
     val isBusy by vm.isBusy.collectAsState()
     val toastMessage by vm.toastMessage.collectAsState()
 
@@ -94,10 +97,10 @@ private fun PocketScannerApp(
                         projects = projects,
                         repository = vm.repository,
                         onStartDocumentCamera = {
-                            navController.navigate("camera?projectId=&type=DOCUMENT&role=PAGE")
+                            navController.navigate("camera?projectId=&type=DOCUMENT&role=PAGE&tpl=ID_CARD")
                         },
-                        onStartIdCardStudio = {
-                            vm.createIdCardProjectAndOpen { created ->
+                        onStartCertStudio = { template ->
+                            vm.createCertProjectAndOpen(template) { created ->
                                 navController.navigate("idcard/${created.id}")
                             }
                         },
@@ -125,11 +128,11 @@ private fun PocketScannerApp(
                         onDeleteProject = { proj ->
                             vm.deleteProject(proj.id)
                         },
-                        onSaveExport = { proj, fmt, quality ->
-                            vm.saveExportToDevice(proj, fmt, quality)
+                        onSaveExport = { proj, fmt, quality, collage, cutLines ->
+                            vm.saveExportToDevice(proj, fmt, quality, collage, cutLines)
                         },
-                        onShareExport = { proj, fmt, quality ->
-                            vm.shareExport(proj, fmt, quality) { chooser ->
+                        onShareExport = { proj, fmt, quality, collage, cutLines ->
+                            vm.shareExport(proj, fmt, quality, collage, cutLines) { chooser ->
                                 context.startActivity(chooser)
                             }
                         }
@@ -137,21 +140,25 @@ private fun PocketScannerApp(
                 }
 
                 composable(
-                    route = "camera?projectId={projectId}&type={type}&role={role}",
+                    route = "camera?projectId={projectId}&type={type}&role={role}&tpl={tpl}",
                     arguments = listOf(
                         navArgument("projectId") { type = NavType.StringType; defaultValue = "" },
                         navArgument("type") { type = NavType.StringType; defaultValue = "DOCUMENT" },
-                        navArgument("role") { type = NavType.StringType; defaultValue = "PAGE" }
+                        navArgument("role") { type = NavType.StringType; defaultValue = "PAGE" },
+                        navArgument("tpl") { type = NavType.StringType; defaultValue = "ID_CARD" }
                     )
                 ) { backStackEntry ->
                     val projectIdArg = backStackEntry.arguments?.getString("projectId")?.takeIf { it.isNotBlank() }
                     val typeStr = backStackEntry.arguments?.getString("type") ?: "DOCUMENT"
                     val roleArg = backStackEntry.arguments?.getString("role") ?: "PAGE"
+                    val tplStr = backStackEntry.arguments?.getString("tpl") ?: "ID_CARD"
                     val projectType = runCatching { ProjectType.valueOf(typeStr) }.getOrDefault(ProjectType.DOCUMENT)
+                    val certTemplate = CertTemplateType.fromStoredName(tplStr)
 
                     CameraCaptureScreen(
                         projectType = projectType,
                         role = roleArg,
+                        certTemplate = certTemplate,
                         onBack = { navController.popBackStack() },
                         onPhotoCaptured = { file, liveHintQuad ->
                             vm.prepareCropFromFile(
@@ -162,7 +169,7 @@ private fun PocketScannerApp(
                                 role = roleArg
                             ) {
                                 navController.navigate("crop") {
-                                    popUpTo("camera?projectId={projectId}&type={type}&role={role}") {
+                                    popUpTo("camera?projectId={projectId}&type={type}&role={role}&tpl={tpl}") {
                                         inclusive = true
                                     }
                                 }
@@ -176,7 +183,7 @@ private fun PocketScannerApp(
                                 role = roleArg
                             ) {
                                 navController.navigate("crop") {
-                                    popUpTo("camera?projectId={projectId}&type={type}&role={role}") {
+                                    popUpTo("camera?projectId={projectId}&type={type}&role={role}&tpl={tpl}") {
                                         inclusive = true
                                     }
                                 }
@@ -188,7 +195,7 @@ private fun PocketScannerApp(
                                 existingProjectId = projectIdArg,
                                 onSingleReadyForCrop = {
                                     navController.navigate("crop") {
-                                        popUpTo("camera?projectId={projectId}&type={type}&role={role}") {
+                                        popUpTo("camera?projectId={projectId}&type={type}&role={role}&tpl={tpl}") {
                                             inclusive = true
                                         }
                                     }
@@ -242,6 +249,28 @@ private fun PocketScannerApp(
                     }
                 }
 
+                composable("retouch") {
+                    val draft = retouchDraft
+                    if (draft == null) {
+                        LaunchedEffect(Unit) {
+                            navController.popBackStack()
+                        }
+                    } else {
+                        InpaintRetouchScreen(
+                            sourceBitmap = draft.bitmap,
+                            onCancel = {
+                                vm.discardRetouchDraft()
+                                navController.popBackStack()
+                            },
+                            onSaveRetouched = { repairedBitmap ->
+                                vm.commitRetouchDraft(repairedBitmap) {
+                                    navController.popBackStack()
+                                }
+                            }
+                        )
+                    }
+                }
+
                 composable(
                     route = "document/{projectId}",
                     arguments = listOf(navArgument("projectId") { type = NavType.StringType })
@@ -259,7 +288,7 @@ private fun PocketScannerApp(
                             repository = vm.repository,
                             onBack = { navController.popBackStack("home", inclusive = false) },
                             onAddByCamera = {
-                                navController.navigate("camera?projectId=${proj.id}&type=DOCUMENT&role=PAGE")
+                                navController.navigate("camera?projectId=${proj.id}&type=DOCUMENT&role=PAGE&tpl=ID_CARD")
                             },
                             onAddFromGallery = { uris ->
                                 vm.importBatchUrisToDocument(
@@ -274,6 +303,11 @@ private fun PocketScannerApp(
                                     navController.navigate("crop")
                                 }
                             },
+                            onRetouchPage = { page ->
+                                vm.prepareRetouchPage(proj.id, page.id) {
+                                    navController.navigate("retouch")
+                                }
+                            },
                             onBatchApplyFilter = { filter, strength ->
                                 vm.applyFilterToAllPages(proj.id, filter, strength)
                             },
@@ -286,11 +320,11 @@ private fun PocketScannerApp(
                             onRenameProject = { newTitle ->
                                 vm.renameProject(proj.id, newTitle)
                             },
-                            onSaveExport = { fmt, quality ->
-                                vm.saveExportToDevice(proj, fmt, quality)
+                            onSaveExport = { fmt, quality, collage, cutLines ->
+                                vm.saveExportToDevice(proj, fmt, quality, collage, cutLines)
                             },
-                            onShareExport = { fmt, quality ->
-                                vm.shareExport(proj, fmt, quality) { chooser ->
+                            onShareExport = { fmt, quality, collage, cutLines ->
+                                vm.shareExport(proj, fmt, quality, collage, cutLines) { chooser ->
                                     context.startActivity(chooser)
                                 }
                             }
@@ -315,7 +349,9 @@ private fun PocketScannerApp(
                             repository = vm.repository,
                             onBack = { navController.popBackStack("home", inclusive = false) },
                             onCaptureSide = { side ->
-                                navController.navigate("camera?projectId=${proj.id}&type=ID_CARD&role=${side.roleKey}")
+                                navController.navigate(
+                                    "camera?projectId=${proj.id}&type=ID_CARD&role=${side.roleKey}&tpl=${proj.certTemplate.name}"
+                                )
                             },
                             onPickSideFromGallery = { side, uri ->
                                 vm.prepareCropFromUri(
@@ -332,6 +368,14 @@ private fun PocketScannerApp(
                                     navController.navigate("crop")
                                 }
                             },
+                            onRetouchExistingSide = { page ->
+                                vm.prepareRetouchPage(proj.id, page.id) {
+                                    navController.navigate("retouch")
+                                }
+                            },
+                            onUpdateCertTemplate = { tpl ->
+                                vm.updateIdCardSettings(proj.id, certTemplate = tpl)
+                            },
                             onUpdateLayoutMode = { mode ->
                                 vm.updateIdCardSettings(proj.id, layoutMode = mode)
                             },
@@ -341,11 +385,11 @@ private fun PocketScannerApp(
                             onRenameProject = { newTitle ->
                                 vm.renameProject(proj.id, newTitle)
                             },
-                            onSaveExport = { fmt, quality ->
-                                vm.saveExportToDevice(proj, fmt, quality)
+                            onSaveExport = { fmt, quality, collage, cutLines ->
+                                vm.saveExportToDevice(proj, fmt, quality, collage, cutLines)
                             },
-                            onShareExport = { fmt, quality ->
-                                vm.shareExport(proj, fmt, quality) { chooser ->
+                            onShareExport = { fmt, quality, collage, cutLines ->
+                                vm.shareExport(proj, fmt, quality, collage, cutLines) { chooser ->
                                     context.startActivity(chooser)
                                 }
                             }
