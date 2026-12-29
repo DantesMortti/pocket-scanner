@@ -12,6 +12,7 @@ import com.klein.pocketscanner.model.NormalizedPoint
 import com.klein.pocketscanner.model.NormalizedQuad
 import com.klein.pocketscanner.model.ProjectType
 import com.klein.pocketscanner.model.ScanFilterType
+import com.klein.pocketscanner.update.SemVerComparator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -202,5 +203,15 @@ class ScannerAlgorithmsTest {
         assertEquals(ScanFilterType.ENHANCE, ScanFilterType.fromStoredName("ENHANCE", ProjectType.DOCUMENT))
         assertEquals(ScanFilterType.SOFT_ENHANCE, ScanFilterType.defaultForProject(ProjectType.DOCUMENT))
         assertEquals(ScanFilterType.ID_NATURAL, ScanFilterType.defaultForProject(ProjectType.ID_CARD))
+    }
+
+    @Test
+    fun `semantic version comparator detects newer GitHub releases accurately`() {
+        assertTrue(SemVerComparator.isNewerVersion("v1.3.0", "1.2.0"))
+        assertTrue(SemVerComparator.isNewerVersion("v1.2.10", "1.2.9"))
+        assertTrue(SemVerComparator.isNewerVersion("V2.0.0", "1.9.9"))
+        assertFalse(SemVerComparator.isNewerVersion("v1.3.0", "1.3.0"))
+        assertFalse(SemVerComparator.isNewerVersion("v1.3.0", "1.3.0-debug"))
+        assertFalse(SemVerComparator.isNewerVersion("v1.2.0", "1.3.0"))
     }
 }

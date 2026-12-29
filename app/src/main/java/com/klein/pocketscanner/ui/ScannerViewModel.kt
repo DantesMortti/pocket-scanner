@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.klein.pocketscanner.BuildConfig
 import com.klein.pocketscanner.cv.DocumentEdgeDetector
 import com.klein.pocketscanner.cv.OpenCvBridge
 import com.klein.pocketscanner.data.ProjectRepository
@@ -21,8 +22,14 @@ import com.klein.pocketscanner.model.ProjectType
 import com.klein.pocketscanner.model.ScanFilterType
 import com.klein.pocketscanner.model.ScanProject
 import com.klein.pocketscanner.model.WatermarkConfig
+import com.klein.pocketscanner.update.AppUpdateManager
+import com.klein.pocketscanner.update.DownloadRoute
+import com.klein.pocketscanner.update.UpdateCheckOutcome
+import com.klein.pocketscanner.update.UpdateReleaseInfo
 import com.klein.pocketscanner.util.BitmapIoUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,9 +59,23 @@ data class RetouchDraftSession(
     val bitmap: Bitmap
 )
 
+sealed class UpdateDialogState {
+    data object Hidden : UpdateDialogState()
+    data class Available(val info: UpdateReleaseInfo) : UpdateDialogState()
+    data class Downloading(
+        val info: UpdateReleaseInfo,
+        val route: DownloadRoute,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateDialogState()
+    data class ReadyToInstall(val info: UpdateReleaseInfo, val apkFile: File) : UpdateDialogState()
+    data class DownloadError(val info: UpdateReleaseInfo, val message: String) : UpdateDialogState()
+}
+
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = ProjectRepository(application.applicationContext)
+    val updateManager = AppUpdateManager(application.applicationContext)
     private val exporter = DocumentExporter(application.applicationContext, repository)
 
     private val _projects = MutableStateFlow<List<ScanProject>>(emptyList())
@@ -69,6 +90,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _retouchDraft = MutableStateFlow<RetouchDraftSession?>(null)
     val retouchDraft: StateFlow<RetouchDraftSession?> = _retouchDraft.asStateFlow()
 
+    private val _updateDialogState = MutableStateFlow<UpdateDialogState>(UpdateDialogState.Hidden)
+    val updateDialogState: StateFlow<UpdateDialogState> = _updateDialogState.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<UpdateReleaseInfo?>(null)
+    val availableUpdate: StateFlow<UpdateReleaseInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private var downloadJob: Job? = null
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -78,6 +110,82 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     init {
         OpenCvBridge.ensureInitialized()
         refreshProjects()
+        // Silent, non-intrusive background update check on launch
+        checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            val outcome = updateManager.checkLatestRelease(BuildConfig.VERSION_NAME)
+            _isCheckingUpdate.value = false
+            when (outcome) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    _availableUpdate.value = outcome.info
+                    _updateDialogState.value = UpdateDialogState.Available(outcome.info)
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    _availableUpdate.value = null
+                    if (!silent) {
+                        _toastMessage.value = "当前已是最新版本 (v${BuildConfig.VERSION_NAME})"
+                    }
+                }
+                is UpdateCheckOutcome.Failed -> {
+                    if (!silent) {
+                        _toastMessage.value = outcome.message
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialogIfAvailable() {
+        val info = _availableUpdate.value
+        if (info != null) {
+            _updateDialogState.value = UpdateDialogState.Available(info)
+        } else {
+            checkForUpdates(silent = false)
+        }
+    }
+
+    fun startApkDownload(route: DownloadRoute, onReadyToInstall: (File) -> Unit) {
+        val info = when (val s = _updateDialogState.value) {
+            is UpdateDialogState.Available -> s.info
+            is UpdateDialogState.DownloadError -> s.info
+            else -> return
+        }
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _updateDialogState.value = UpdateDialogState.Downloading(info, route, 0L, info.sizeBytes)
+            try {
+                val apkFile = updateManager.downloadApk(info, route) { downloaded, total ->
+                    _updateDialogState.value = UpdateDialogState.Downloading(info, route, downloaded, total)
+                }
+                _updateDialogState.value = UpdateDialogState.ReadyToInstall(info, apkFile)
+                if (updateManager.canRequestPackageInstalls()) {
+                    onReadyToInstall(apkFile)
+                }
+            } catch (_: CancellationException) {
+                _updateDialogState.value = UpdateDialogState.Available(info)
+            } catch (e: Throwable) {
+                _updateDialogState.value = UpdateDialogState.DownloadError(
+                    info = info,
+                    message = e.message ?: "下载失败，请尝试切换国内加速镜像"
+                )
+            }
+        }
+    }
+
+    fun cancelApkDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateDialogState.value !is UpdateDialogState.Downloading) {
+            _updateDialogState.value = UpdateDialogState.Hidden
+        }
     }
 
     fun clearToast() {

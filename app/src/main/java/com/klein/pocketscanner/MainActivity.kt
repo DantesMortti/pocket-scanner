@@ -1,5 +1,7 @@
 package com.klein.pocketscanner
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,15 +22,21 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -39,6 +47,8 @@ import com.klein.pocketscanner.cv.OpenCvBridge
 import com.klein.pocketscanner.model.CertTemplateType
 import com.klein.pocketscanner.model.ProjectType
 import com.klein.pocketscanner.ui.ScannerViewModel
+import com.klein.pocketscanner.ui.UpdateDialogState
+import com.klein.pocketscanner.ui.components.UpdateDialog
 import com.klein.pocketscanner.ui.screens.CameraCaptureScreen
 import com.klein.pocketscanner.ui.screens.CropFilterScreen
 import com.klein.pocketscanner.ui.screens.DocumentDetailScreen
@@ -72,8 +82,23 @@ private fun PocketScannerApp(
     val currentProject by vm.currentProject.collectAsState()
     val cropDraft by vm.cropDraft.collectAsState()
     val retouchDraft by vm.retouchDraft.collectAsState()
+    val updateDialogState by vm.updateDialogState.collectAsState()
+    val availableUpdate by vm.availableUpdate.collectAsState()
+    val isCheckingUpdate by vm.isCheckingUpdate.collectAsState()
     val isBusy by vm.isBusy.collectAsState()
     val toastMessage by vm.toastMessage.collectAsState()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canInstallPackages by remember { mutableStateOf(vm.updateManager.canRequestPackageInstalls()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstallPackages = vm.updateManager.canRequestPackageInstalls()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
@@ -96,6 +121,10 @@ private fun PocketScannerApp(
                     HomeScreen(
                         projects = projects,
                         repository = vm.repository,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        hasUpdateAvailable = availableUpdate != null,
+                        isCheckingUpdate = isCheckingUpdate,
+                        onCheckUpdateClick = { vm.openUpdateDialogIfAvailable() },
                         onStartDocumentCamera = {
                             navController.navigate("camera?projectId=&type=DOCUMENT&role=PAGE&tpl=ID_CARD")
                         },
@@ -397,6 +426,38 @@ private fun PocketScannerApp(
                     }
                 }
             }
+        }
+
+        if (updateDialogState !is UpdateDialogState.Hidden) {
+            UpdateDialog(
+                currentVersion = BuildConfig.VERSION_NAME,
+                state = updateDialogState,
+                canInstallPackages = canInstallPackages,
+                onStartDownload = { route ->
+                    vm.startApkDownload(route) { apkFile ->
+                        runCatching {
+                            context.startActivity(vm.updateManager.buildInstallApkIntent(apkFile))
+                        }
+                    }
+                },
+                onCancelDownload = { vm.cancelApkDownload() },
+                onInstallApk = { apkFile ->
+                    runCatching {
+                        context.startActivity(vm.updateManager.buildInstallApkIntent(apkFile))
+                    }
+                },
+                onRequestInstallPermission = {
+                    runCatching {
+                        context.startActivity(vm.updateManager.buildInstallPermissionIntent())
+                    }
+                },
+                onOpenInBrowser = { url ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                },
+                onDismiss = { vm.dismissUpdateDialog() }
+            )
         }
 
         if (isBusy) {

@@ -6,6 +6,9 @@
     <cache-path
         name="camera_cache"
         path="camera/" />
+    <cache-path
+        name="updates_cache"
+        path="updates/" />
     <files-path
         name="projects_files"
         path="projects/" />
